@@ -1,0 +1,35 @@
+#!/bin/sh
+#
+# One-time migration for Xiaomi AX3000E units upgraded with kept settings
+# from builds that named the switch ports lan1-lan3/wan by switch order.
+# The ports now follow the case (port 1 = wan, 2-4 = lan2-lan4), so the
+# old lan1 is lan4. On a headerless CPU port every DSA port must be held
+# up by an interface, or it is dead in the switch: replace the old
+# holders. Keep the bridge MAC these units had (0:art offset 0) and STP
+# off. A fresh install has no port_lan1 and is left alone.
+
+. /lib/functions.sh
+. /lib/functions/system.sh
+
+[ "$(board_name)" = "xiaomi,ax3000e" ] || exit 0
+uci -q get network.port_lan1 >/dev/null || exit 0
+
+uci -q delete network.port_lan1
+for p in wan lan2 lan3 lan4; do
+	[ -n "$(uci -q get "network.port_$p")" ] && continue
+	uci set "network.port_$p=interface"
+	uci set "network.port_$p.device=$p"
+	uci set "network.port_$p.proto=none"
+	uci set "network.port_$p.auto=1"
+done
+
+if [ "$(uci -q get network.@device[0].name)" = "br-lan" ]; then
+	[ -n "$(uci -q get network.@device[0].macaddr)" ] || {
+		mac="$(mtd_get_mac_binary 0:art 0)"
+		[ -n "$mac" ] && uci set network.@device[0].macaddr="$mac"
+	}
+	uci set network.@device[0].stp='0'
+fi
+
+uci commit network
+exit 0
