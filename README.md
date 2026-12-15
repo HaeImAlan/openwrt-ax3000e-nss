@@ -1,3 +1,110 @@
+# Xiaomi AX3000E with NSS offload
+
+This repository is [kuncy7/openwrt-nss-edma](https://github.com/kuncy7/openwrt-nss-edma)
+(OpenWrt with Qualcomm NSS offload for IPQ5018) with support for the Xiaomi AX3000E (RN07).
+The original README of that tree follows below this section.
+
+## Branches
+
+| Branch | Mode | Use it for |
+|---|---|---|
+| `ax3000e-nss-ap` (default) | Access point. The switch runs without a CPU tag, so all four ports form one flat LAN. | Dumb APs behind another router. The author's production APs run this mode. |
+| `ax3000e-nss` | Router. The switch uses the `yt921x-8021q` tagger from [kuncy7/openwrt-nss-edma#72](https://github.com/kuncy7/openwrt-nss-edma/pull/72), so `wan` is separate and NAT is offloaded. | Running the AX3000E as the main router. |
+
+## Hardware
+
+- Qualcomm IPQ5018 (2x Cortex-A53, 1.0 GHz), 256 MB RAM
+- 64 MB SPI-NAND (FORESEE F35UQA512M)
+- 4x 1 Gbit/s through a Motorcomm YT9215S switch
+- IPQ5018 2.4 GHz 2x2 and QCN6122 5 GHz 2x2, 802.11ax
+
+The case numbers the ports 1-4 and marks none as WAN; the vendor firmware picks the WAN port at
+runtime. Here port 1 is `wan` and ports 2-4 are `lan2`-`lan4`. In the AP branch they are all one
+LAN anyway.
+
+## What is specific to this board
+
+- The CPU link runs at 1000BASE-X, not the vendor's 2500BASE-X. At 2500BASE-X the switch drops
+  part of the bursts the CPU sends towards a 1G port.
+- MDC runs at 3.125 MHz, within the YT9215S limit of 4 MHz.
+- MACs follow the vendor firmware: LAN from `0:art` offset 0x6, WAN from offset 0x0 (the label MAC).
+- The NAND uses 4-bit ECC, set in the DTS, as the vendor bootloader writes it. The flash table
+  entry uses the datasheet value (1 bit).
+- The vendor bootloader boots `rootfs` or `rootfs_1` depending on U-Boot environment flags.
+  bootcount confirms the booted bank, and sysupgrade writes `rootfs`.
+- In AP mode, STP is off on `br-lan`. With no CPU tag the switch sends the bridge's own BPDUs back,
+  and STP would keep the trunk blocked.
+
+## Measured
+
+On one unit, NSS firmware 12.5, Wi-Fi client linked at 2.4 Gbit/s (160 MHz, 2x2):
+
+| Path | Branch | Result | Router CPU |
+|---|---|---|---|
+| Wi-Fi to wired, bridged | `ax3000e-nss-ap` | about 940 Mbit/s each way (1 Gbit/s wire limit) | near idle, NSS core ~3% |
+| Wi-Fi to WAN, routed and NATed | `ax3000e-nss` | 935 Mbit/s up, 898 Mbit/s down | 1-7% |
+| Wi-Fi to the router itself | `ax3000e-nss-ap` | 500-650 Mbit/s | both cores busy; host-terminated traffic is not offloaded |
+
+Not tested yet: wired LAN to WAN routing, PPPoE, multi-day stability.
+
+## Building
+
+Follow **Building** in the original README below. In `make menuconfig`, choose target `qualcommax`,
+subtarget `ipq50xx`, profile **Xiaomi AX3000E**, and set `nss-tools-dwmac` to `<*>`.
+
+## Installing
+
+From the stock firmware:
+
+1. Get SSH access, for example with [xmir-patcher](https://github.com/openwrt-xiaomi/xmir-patcher).
+2. Write `...-squashfs-factory.ubi` to the bank that is not running. With `flag_boot_rootfs=0` that is
+   `rootfs_1`: `ubiformat /dev/mtdX -y -f <image>`, where mtdX is `rootfs_1` in `/proc/mtd`.
+3. Boot that bank once, and OpenWrt confirms the boot:
+
+   ```
+   nvram set flag_boot_rootfs=1
+   nvram set flag_last_success=0
+   nvram set flag_try_sys1_failed=0
+   nvram set flag_try_sys2_failed=0
+   nvram set flag_ota_reboot=1
+   nvram unset flag_boot_success
+   nvram commit
+   reboot
+   ```
+
+From an earlier build of this repository, run `sysupgrade` with the sysupgrade image, in the
+foreground, keeping settings. Check first that `/etc/fw_env.config` exists. Without it the upgrade
+writes the image but cannot switch the boot bank. Builds before the port rename used other port
+names. A one-time migration in `ax3000e-nss-ap` rewrites a kept config and keeps the unit's MAC.
+
+The router branch uses a different topology. Install it with a fresh config (`sysupgrade -n`),
+not over an AP config.
+
+## Known issues
+
+- **256 MB is tight.** About 20-35 MB stays available with Wi-Fi offload on. Do not add large
+  packages.
+- **Root has no password and Wi-Fi is off** after a fresh install, as in OpenWrt. Set a password
+  first.
+- **PAUSE frames.** If a wired device sends Ethernet PAUSE frames (some USB adapters do), the switch
+  cannot pass them on to the CPU link and drops traffic towards that port, so uploads to it collapse.
+  Turning PAUSE off on that port fixes it. This needs the full `ethtool`:
+  `ethtool -A <port> autoneg off rx off tx off`.
+
+## Credits
+
+- [kuncy7/openwrt-nss-edma](https://github.com/kuncy7/openwrt-nss-edma) and the NSS feed: the IPQ5018
+  NSS port this builds on.
+- Julius Bairaktaris: the NSS-on-upstream-ethernet work it descends from.
+- Anton ([ExtremeBoy](https://github.com/ExtremeBoy)): the `yt921x-8021q` tagger
+  ([#72](https://github.com/kuncy7/openwrt-nss-edma/pull/72)), used unchanged in the router branch.
+- Georg Seema: the ath11k RX fragment-cache patch for 256 MB boards.
+
+Parts of the AX3000E work and this README were written with an AI coding assistant (Claude) and
+tested on the hardware.
+
+---
+
 # OpenWrt with NSS hardware offload for IPQ50xx (IPQ5018)
 
 This is OpenWrt main with Qualcomm NSS hardware offload for IPQ5018
